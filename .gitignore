@@ -1,0 +1,12 @@
+# 构建中间产物 / 备份
+build/
+work/
+*.bak
+*.tar
+*.tar.xz
+__pycache__/
+
+# 编辑器
+.idea/
+.vscode/
+*.swp

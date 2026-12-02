@@ -1,0 +1,13 @@
+# 默认按文本处理，二进制文件不转换
+* text=auto
+
+# 脚本与文档强制 LF，避免 Windows 下 CRLF 破坏 shell 脚本
+*.sh text eol=lf
+*.py text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf
+
+# Debian 包是二进制
+*.deb binary
