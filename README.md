@@ -1,15 +1,18 @@
-# libc6-uname-fix for Tiny Container (小小容器)
+# libc6-uname-fix for Tiny Container
 
-修复 **小小容器 / Tiny Container** 在 proot 容器里执行 `apt upgrade` 时 **libc6 无法升级**、进而导致 `libc6-dev` 依赖报错、整个仓库更新失败的问题。
+[English](README.md) | [简体中文](README_CN.md)
 
-> 适用环境：Debian 13 (trixie) arm64 容器，仓库版本 `2.41-12+deb13u5`
-> 参考 issue：[Cateners/tiny_container#616](https://github.com/Cateners/tiny_container/issues/616)
+Fixes **`apt upgrade` failing inside a [Tiny Container](https://github.com/Cateners/tiny_container) proot container**,
+where libc6 cannot be upgraded, `libc6-dev` ends up with an unmet dependency, and the whole update chain fails.
+
+> Tested on: Debian 13 (trixie) arm64 container, repository version `2.41-12+deb13u5`
+> Related issue: [Cateners/tiny_container#616](https://github.com/Cateners/tiny_container/issues/616)
 
 ---
 
-## 快速修复
+## Quick fix
 
-把 `libc6_2.41-12+deb13u5_arm64-unamefix.deb` 传进容器，然后：
+Copy `libc6_2.41-12+deb13u5_arm64-unamefix.deb` into the container, then:
 
 ```sh
 cd ~
@@ -20,47 +23,51 @@ sudo -E env DEBIAN_FRONTEND=noninteractive apt full-upgrade -y
 sudo apt autoremove -y
 ```
 
-验证：
+Verify:
 
 ```sh
-dpkg -l libc6 libc6-dev | tail -3     # 应为 2.41-12+deb13u5
-apt list --upgradable                 # 应为空
+dpkg -l libc6 libc6-dev | tail -3     # should show 2.41-12+deb13u5
+apt list --upgradable                 # should be empty
 ```
 
 ---
 
-## 一、现象
+## 1. Symptom
 
-容器内执行 `sudo apt update && sudo apt full-upgrade` 后：
+After running `sudo apt update && sudo apt full-upgrade` inside the container:
 
 ```
-dpkg: 依赖关系问题使得 libc6-dev:arm64 的配置工作不能继续:
- libc6-dev:arm64 依赖于 libc6 (= 2.41-12+deb13u5); 然而:
- 系统中 libc6:arm64 的版本为 2.41-12+deb13u4。
+dpkg: dependency problems prevent configuration of libc6-dev:arm64:
+ libc6-dev:arm64 depends on libc6 (= 2.41-12+deb13u5); however:
+  installed version of libc6:arm64 is 2.41-12+deb13u4.
 ```
 
-更早的一次升级尝试里，真正的错误来自 libc6 自己的 `preinst`：
+In an earlier upgrade attempt the real error came from libc6's own `preinst`:
 
 ```
 /var/lib/dpkg/tmp.ci/preinst: 8: arithmetic expression: expecting EOF: "Linux localhost 6 * 100 + 17"
 ```
 
-于是 libc6 停在 `deb13u4`，`libc6-dev` 因为 `libc6 (= 2.41-12+deb13u5)` 依赖对不上而一直处于「已解包未配置」状态，
-后续任何 `apt` 操作都会报同一个错，看起来像「更新仓库失败」。
+So libc6 stays at `deb13u4`, while `libc6-dev` requires `libc6 (= 2.41-12+deb13u5)`. Because of that,
+`libc6-dev` remains unpacked-but-unconfigured and every subsequent `apt` command fails with the same
+dependency error — which looks like "the repository update is broken".
 
-## 二、根因
+## 2. Root cause
 
-**跟 Debian 仓库、跟 13.7 兼容性都没关系，是 proot 容器的 `uname -r` 输出不合法。**
+**This has nothing to do with the Debian repository or with Debian 13.7 compatibility.
+The container's `uname -r` output is not a valid kernel release string.**
 
-小小容器用 proot 启动，容器内的 `uname -r` 返回的是一整串：
+Tiny Container runs the container through proot, and inside the container `uname -r` returns a whole
+string instead of just a version:
 
 ```
 Linux localhost 6.17.0-PRoot-Distro #1 SMP PREEMPT_DYNAMIC Fri, 10 Oct 2025 00:00:00 +0000 aarch64 localdomain -1
 ```
 
-正常内核这里只应是 `6.17.0-PRoot-Distro` 这种纯版本号。
+A real kernel release here should be just `6.17.0-PRoot-Distro`.
 
-而 Debian 13 的 libc6 `2.41-12+deb13u5` 在 `preinst` 里有一段内核版本检查（原文件第 7–12 行）：
+Debian 13's libc6 `2.41-12+deb13u5` performs a kernel version check in its `preinst`
+(lines 7–12 of the original file):
 
 ```sh
 kernel_compare_versions () {
@@ -70,13 +77,15 @@ kernel_compare_versions () {
 }
 ```
 
-`sed` 会把上面那串里的 `6.17` 替换成 `6 * 100 + 17`，但前面的 `Linux localhost ` 留在原地，
-整串被送进 `$(())` 做算术展开 → shell 报 `arithmetic expression: expecting EOF` → `set -e` 让 `preinst` 以非 0 退出 → **libc6 升级被中止**。
+`sed` rewrites the `6.17` inside that string into `6 * 100 + 17`, but the leading `Linux localhost `
+stays in place. The whole thing is then evaluated by `$(())`, so the shell reports
+`arithmetic expression: expecting EOF`, `set -e` makes `preinst` exit non-zero, and **the libc6
+upgrade is aborted**.
 
-## 三、本仓库做了什么
+## 3. What this repository does
 
-基于 **Debian 官方最新的 trixie libc6 `2.41-12+deb13u5` arm64** 重新打包，
-**只修改 `preinst` 里的 `kernel_compare_versions` 一个函数**：
+It repackages the **official latest Debian trixie libc6 `2.41-12+deb13u5` arm64**, changing
+**only the `kernel_compare_versions` function inside `preinst`**:
 
 ```sh
 kernel_compare_versions () {
@@ -98,43 +107,49 @@ kernel_compare_versions () {
 }
 ```
 
-要点：
+Key points:
 
-* **内核版本检查本身保留**。真的遇到 < 3.2 的老内核，行为和官方一致，照样会被拦下；
-  只是不再被 proot 的怪字符串炸掉。
-* **版本号不变**（`2.41-12+deb13u5`），所以仓库里的 `libc6-dev:arm64 2.41-12+deb13u5` 依赖能正常对上。
-* **`data.tar.xz` 与官方包逐字节相同**（SHA256 一致），解包后 299 个文件完全一致，
-  包内 `md5sums` 自洽校验通过 —— 也就是说这个包除了那一个 shell 函数，和官方包没有区别。
+* **The kernel version check itself is preserved.** A genuinely ancient kernel (< 3.2) is still
+  rejected, exactly like upstream does — it just no longer explodes on proot's odd string.
+* **The version number is unchanged** (`2.41-12+deb13u5`), so the repository's
+  `libc6-dev:arm64 2.41-12+deb13u5` dependency resolves normally.
+* **`data.tar.xz` is byte-for-byte identical to the official package** (same SHA256). The extracted
+  tree has 299 identical files and the in-package `md5sums` still verifies — in other words, this
+  package differs from the official one by exactly that one shell function.
 
-### 与 issue 里已有补丁版的区别
+### Difference from the existing patch in the issue
 
-[#616](https://github.com/Cateners/tiny_container/issues/616) 里 NanFa-coder 提供的补丁版做法是**直接删掉整个 `preinst`**，
-并且它基于旧的 `2.41-12+deb13u4`。所以会出现评论里说的现象：
+The patched package posted by NanFa-coder in
+[#616](https://github.com/Cateners/tiny_container/issues/616) **deletes the whole `preinst`**,
+and it is based on the older `2.41-12+deb13u4`. That is why the issue reports:
 
 > After I did the "sudo apt update && sudo apt upgrade" it seems the libc6-dev needs the newer version than the one that you patched.
 
-—— 补丁包装的是旧版本，`apt upgrade` 之后 `libc6-dev` 又要求更高的 libc6，于是再次卡住。
+— the patched package carries the old version, so after `apt upgrade` `libc6-dev` demands an even
+newer libc6 and gets stuck again.
 
-本仓库的做法不同：保留官方最新版 + 只修那一个解析函数，所以装完这一版，
-后续 `apt upgrade` 能把 `libc6-dev` 等一起带上去。
+This repository does it differently: keep the official latest version and fix only that one
+parsing function, so a single install lets `apt upgrade` pull `libc6-dev` and the rest along.
 
-## 四、治本方案（推荐同时做）
+## 4. Permanent fix (recommended in addition)
 
-改容器内 `/.tiny.yaml` 里传给 proot 的 `--kernel-release`，让 `uname -r` 输出干净。
+Edit the `--kernel-release` passed to proot in the container's `/.tiny.yaml` so that `uname -r`
+returns a clean value.
 
-该文件在容器根目录下，`boot_command` 和 `export_command` 两处都有这一段：
+The file lives at the container root, and the same fragment appears in both `boot_command`
+and `export_command`:
 
 ```
 --kernel-release="Linux localhost 6.17.0-PRoot-Distro #1 SMP PREEMPT_DYNAMIC Fri, 10 Oct 2025 00:00:00 +0000 aarch64 localdomain -1"
 ```
 
-改成：
+Change it to:
 
 ```
 --kernel-release="6.17.0-PRoot-Distro"
 ```
 
-容器内一条命令搞定（先备份）：
+One-liner inside the container (backup first):
 
 ```sh
 sudo cp /.tiny.yaml /.tiny.yaml.bak
@@ -142,105 +157,118 @@ sudo sed -i 's/--kernel-release="[^"]*"/--kernel-release="6.17.0-PRoot-Distro"/g
 grep -n 'kernel-release' /.tiny.yaml
 ```
 
-**改完必须重启容器**才生效。重启后：
+**You must restart the container afterwards** for this to take effect. After the restart:
 
 ```sh
-uname -r        # 应只输出 6.17.0-PRoot-Distro
+uname -r        # should print only 6.17.0-PRoot-Distro
 ```
 
-这样以后官方 libc6 包直接就能装，不用再套补丁；顺带也能解决 [#615](https://github.com/Cateners/tiny_container/issues/615)
-里 Chrome 等程序因为 `uname` 字符串异常而失败的问题。
+From then on official libc6 packages install without any patch, and this also fixes
+[#615](https://github.com/Cateners/tiny_container/issues/615), where programs such as Chrome
+fail because of the malformed `uname` string.
 
-> 注：`/.tiny.yaml` 属于容器 rootfs，重新安装/升级 bootstrap 时可能被覆盖，需要重新改；
-> 本仓库的 deb 补丁则不受影响。
+> Note: `/.tiny.yaml` belongs to the container rootfs and may be overwritten when the bootstrap
+> is reinstalled or upgraded, so it has to be re-applied in that case. The patched `.deb` in this
+> repository is unaffected by that.
 
-## 五、验证记录
+## 5. Verification log
 
-| 检查项 | 结果 |
+| Check | Result |
 | --- | --- |
-| 官方 u5 `preinst` + 假 proot `uname -r` | 复现原报错 `expecting EOF: "Linux localhost 6 * 100 + 17"`，exit=2（升级被中止） |
-| 补丁版 `preinst` + 同样假 `uname -r` | exit=0，正常放行 |
-| 补丁版对 `4.14.190` / `2.6.32` / `3.2` 的比较 | 与官方一致（< 3.2 的老内核仍会被正确拦下） |
-| 补丁版对完全没有版本号的字符串 | 视为 0.0，会被拦（保守行为） |
-| `data.tar.xz` vs 官方 | SHA256 完全相同 |
-| `dpkg-deb -x` 解包内容对比 | 299 个文件全部一致 |
-| 包内 `md5sums` 自洽校验 | 全部通过 |
-| `dpkg -I` / `dpkg -c`（dpkg 自身解析） | 正常，`2.41-12+deb13u5` / arm64 / 新格式 2.0 |
+| Official u5 `preinst` + fake proot `uname -r` | Reproduces `expecting EOF: "Linux localhost 6 * 100 + 17"`, exit=2 (upgrade aborted) |
+| Patched `preinst` + same fake `uname -r` | exit=0, upgrade proceeds |
+| Patched comparison against `4.14.190` / `2.6.32` / `3.2` | Same behaviour as upstream (kernels < 3.2 are still rejected) |
+| Patched comparison against a string with no version at all | Treated as 0.0 and rejected (conservative) |
+| `data.tar.xz` vs upstream | SHA256 identical |
+| `dpkg-deb -x` tree comparison | All 299 files identical |
+| In-package `md5sums` self-check | All pass |
+| `dpkg -I` / `dpkg -c` (dpkg's own parser) | OK — `2.41-12+deb13u5`, arm64, format 2.0 |
 
-补丁包 SHA256：
+SHA256 of the patched package:
 
 ```
 a67f611e21e5d5982100b5f2754d875addd4df70d046ef4498694db9ea441101  libc6_2.41-12+deb13u5_arm64-unamefix.deb
 ```
 
-官方原包 SHA256（`https://deb.debian.org/debian/pool/main/g/glibc/libc6_2.41-12+deb13u5_arm64.deb`）：
+SHA256 of the upstream `data.tar.xz`
+(`https://deb.debian.org/debian/pool/main/g/glibc/libc6_2.41-12+deb13u5_arm64.deb`):
 
 ```
-326858bc66231d8b6804ace7cb6f203857898b0366a1c1b892dfb6616a18c47c  (data.tar.xz)
+326858bc66231d8b6804ace7cb6f203857898b0366a1c1b892dfb6616a18c47c
 ```
 
-## 六、从零重建
+## 6. Rebuilding from scratch
 
-`tools/` 下是本次使用的全部脚本，在 WSL / 任意 Linux 环境（需要 `dpkg-deb`、`ar`、`tar`、`xz`、`python3`）执行：
+Everything used to produce the package lives in `tools/`. Run it under WSL or any Linux
+environment with `dpkg-deb`, `ar`, `tar`, `xz` and `python3`:
 
 ```sh
 bash tools/build_deb.sh
 ```
 
-* `tools/patch_preinst.py` —— 补丁本体：替换 `preinst` 中的 `kernel_compare_versions`。
-* `tools/build_deb.sh` —— 解包官方 deb → 打补丁 → 只重打 `control.tar.xz` → 与官方 `data.tar.xz` 重新组装 → 校验。
+* `tools/patch_preinst.py` — the patch itself: replaces `kernel_compare_versions` in `preinst`.
+* `tools/build_deb.sh` — unpacks the official deb, applies the patch, repacks only
+  `control.tar.xz`, re-assembles it with the untouched upstream `data.tar.xz`, then verifies.
 
-脚本不改动 `data.tar.xz` 的任何字节，所以产物与官方包的唯一差异就是那一个 shell 函数。
+The script never modifies a single byte of `data.tar.xz`, so the produced package differs from
+the official one only by that single shell function.
 
-## 七、仓库文件
+## 7. Repository contents
 
 ```
-libc6_2.41-12+deb13u5_arm64-unamefix.deb   修复后的安装包（主交付物）
-libc6_2.41-12+deb13u4-nanfa-nopreinst.deb  NanFa-coder 的旧补丁版（2.41-12+deb13u4，删 preinst），仅作对照
-tools/patch_preinst.py                     preinst 补丁脚本
-tools/build_deb.sh                         重打包脚本
+README.md                                     this file (English)
+README_CN.md                                  简体中文版本 / Chinese version
+libc6_2.41-12+deb13u5_arm64-unamefix.deb      the fixed package (main deliverable)
+libc6_2.41-12+deb13u4-nanfa-nopreinst.deb     NanFa-coder's older patch (2.41-12+deb13u4, preinst
+                                              removed), kept for reference only
+tools/patch_preinst.py                        the preinst patch script
+tools/build_deb.sh                            the repacking script
 ```
 
-> 发布到 GitHub Releases 时，建议把 `libc6_2.41-12+deb13u5_arm64-unamefix.deb` 重命名为 `libc6.deb`，
-> 这样用户 `sudo apt install ./libc6.deb` 就行。
+> When publishing to GitHub Releases, consider renaming
+> `libc6_2.41-12+deb13u5_arm64-unamefix.deb` to `libc6.deb`, so users can simply run
+> `sudo apt install ./libc6.deb`.
 
-## 八、参考
+## 8. References
 
-* Issue：[Cateners/tiny_container#616 — libc6 cannot be upgraded](https://github.com/Cateners/tiny_container/issues/616)
-* 关联 issue：[#615 — uname 字符串导致程序异常](https://github.com/Cateners/tiny_container/issues/615)
-* 源码仓库：[Cateners/tiny_container](https://github.com/Cateners/tiny_container)
-* 官方包：`https://deb.debian.org/debian/pool/main/g/glibc/libc6_2.41-12+deb13u5_arm64.deb`
-* 原始补丁思路来自 [#616 中 NanFa-coder 的回复](https://github.com/Cateners/tiny_container/issues/616#issuecomment-5763379018)
+* Issue: [Cateners/tiny_container#616 — libc6 cannot be upgraded](https://github.com/Cateners/tiny_container/issues/616)
+* Related issue: [#615 — programs broken by the uname string](https://github.com/Cateners/tiny_container/issues/615)
+* Source repository: [Cateners/tiny_container](https://github.com/Cateners/tiny_container)
+* Official package: `https://deb.debian.org/debian/pool/main/g/glibc/libc6_2.41-12+deb13u5_arm64.deb`
+* The original idea comes from [NanFa-coder's reply in #616](https://github.com/Cateners/tiny_container/issues/616#issuecomment-5763379019)
 
-## 九、许可与说明
+## 9. License and disclaimer
 
-* `tools/` 下的脚本以 MIT 许可释出。
-* 仓库内的 `.deb` 是 **上游 Debian glibc 包的重新打包**，遵循上游 glibc 的 LGPL-2.1+ 及 Debian 打包版权声明；
-  本仓库**未修改任何二进制文件**（`data.tar.xz` 与官方包逐字节一致），只修改了打包控制里的一个 shell 维护脚本。
-* 使用前请自行确认符合你所在地区的分发要求。
+* The scripts under `tools/` are released under the MIT license.
+* The `.deb` files in this repository are **repackaged upstream Debian glibc packages** and remain
+  subject to upstream glibc's LGPL-2.1+ and the Debian packaging copyright notices.
+  **No binary file has been modified** — `data.tar.xz` is byte-for-byte identical to the official
+  package; only one shell maintainer script inside the packaging metadata was changed.
+* Check that redistribution complies with the rules applicable in your region before using it.
 
 ---
 
-## English summary
+## 中文说明
 
-`apt upgrade` inside a [Tiny Container](https://github.com/Cateners/tiny_container) proot container fails because
-proot reports a non-numeric `uname -r` (`"Linux localhost 6.17.0-PRoot-Distro #1 SMP ..."`),
-and the `preinst` of Debian 13's libc6 `2.41-12+deb13u5` pipes that string straight into a shell arithmetic
-expansion:
+`apt upgrade` 在 [Tiny Container](https://github.com/Cateners/tiny_container) 的 proot 容器里失败，
+是因为 proot 返回的 `uname -r` 是一串非数字字符串
+（`"Linux localhost 6.17.0-PRoot-Distro #1 SMP ..."`），
+而 Debian 13 的 libc6 `2.41-12+deb13u5` 在 `preinst` 里会把它直接送进 shell 算术表达式：
 
 ```
 /var/lib/dpkg/tmp.ci/preinst: 8: arithmetic expression: expecting EOF: "Linux localhost 6 * 100 + 17"
 ```
 
-The libc6 upgrade aborts, libc6 stays at `2.41-12+deb13u4`, and `libc6-dev` (which requires
-`libc6 (= 2.41-12+deb13u5)`) can never be configured — so the whole update chain fails.
+libc6 升级因此被中止，libc6 停在 `2.41-12+deb13u4`，
+而 `libc6-dev` 要求 `libc6 (= 2.41-12+deb13u5)`，于是永远配不上，整条升级链路卡死。
 
-This repository ships a repackaged **official Debian libc6 `2.41-12+deb13u5` arm64** where only
-`kernel_compare_versions()` in `preinst` is fixed: it now extracts the first numeric `major.minor`
-pair instead of feeding the raw string into `$(())`. The kernel-version check itself is preserved,
-`data.tar.xz` is byte-identical to the official package, and all md5sums still match.
+本仓库提供的是 **Debian 官方最新版 libc6 `2.41-12+deb13u5` arm64 的重新打包**，
+只修了 `preinst` 里的 `kernel_compare_versions`：改为先提取第一个数字 `major.minor` 再比较，
+不再把原始字符串丢进 `$(())`。内核版本检查本身保留，`data.tar.xz` 与官方包逐字节一致，
+所有 md5sums 全部自洽。
 
-Permanent fix: edit `/.tiny.yaml` inside the container and replace
-`--kernel-release="Linux localhost 6.17.0-PRoot-Distro #1 SMP ..."` with
-`--kernel-release="6.17.0-PRoot-Distro"`, then restart the container.
+治本方案：改容器内 `/.tiny.yaml`，把
+`--kernel-release="Linux localhost 6.17.0-PRoot-Distro #1 SMP ..."` 换成
+`--kernel-release="6.17.0-PRoot-Distro"`，然后重启容器。
 
+完整中文文档见 [README_CN.md](README_CN.md)。
