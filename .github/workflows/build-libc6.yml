@@ -1,0 +1,122 @@
+name: build libc6 (proot uname fix)
+
+# 每天自动探测 Debian 仓库里最新的 trixie libc6 arm64，
+# 自动打补丁、校验、发布 GitHub Release，并把新产物提交回仓库。
+# 上游发新版本时不需要人工介入。
+on:
+  schedule:
+    # 每天 03:23 UTC 跑一次（避开整点，减少 GitHub 调度拥堵）
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'glibc 版本，例如 2.41-12+deb13u6（留空 = 自动探测最新）'
+        required: false
+        default: ''
+  push:
+    branches: [main]
+    paths:
+      - 'tools/**'
+      - '.github/workflows/build-libc6.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-libc6
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build & publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show newest upstream version
+        run: bash tools/build_deb.sh --check || true
+
+      - name: Build patched package
+        run: |
+          set -euo pipefail
+          VERSION_ARG="${{ github.event.inputs.version }}"
+          if [ -n "$VERSION_ARG" ]; then
+            bash tools/build_deb.sh "$VERSION_ARG"
+          else
+            bash tools/build_deb.sh
+          fi
+
+      - name: Collect outputs
+        id: out
+        run: |
+          set -euo pipefail
+          pkg="$(ls -t libc6_*_arm64-unamefix.deb | head -n1)"
+          ver="$(echo "$pkg" | sed -E 's/^libc6_(.+)_arm64-unamefix\.deb$/\1/')"
+          sha="$(sha256sum "$pkg" | awk '{print $1}')"
+          cp "$pkg" libc6.deb
+          sha256sum libc6_*_arm64-unamefix.deb > SHA256SUMS
+          {
+            echo "# 最新构建产物"
+            echo
+            echo "| 项目 | 值 |"
+            echo "| --- | --- |"
+            echo "| 版本 | \`$ver\` |"
+            echo "| 文件 | \`$pkg\` |"
+            echo "| SHA256 | \`$sha\` |"
+            echo "| 构建时间 | $(date -u '+%Y-%m-%d %H:%M UTC') |"
+          } > LATEST.md
+          {
+            echo "libc6 $ver — patched for proot containers (see repo README)"
+            echo
+            echo "Install inside the container:"
+            echo
+            echo '```sh'
+            echo "sudo -E env DEBIAN_FRONTEND=noninteractive dpkg -i libc6.deb"
+            echo "sudo apt update"
+            echo "sudo -E env DEBIAN_FRONTEND=noninteractive apt -f install -y"
+            echo "sudo -E env DEBIAN_FRONTEND=noninteractive apt full-upgrade -y"
+            echo '```'
+          } > release-notes.md
+          {
+            echo "pkg=$pkg"
+            echo "ver=$ver"
+            echo "sha=$sha"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.out.outputs.ver }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" libc6.deb SHA256SUMS --clobber
+            echo "updated existing release $TAG"
+          else
+            gh release create "$TAG" libc6.deb SHA256SUMS \
+              --title "libc6 ${{ steps.out.outputs.ver }} (proot uname fix)" \
+              --notes-file release-notes.md
+            echo "created release $TAG"
+          fi
+
+      - name: Commit refreshed artifacts
+        run: |
+          set -euo pipefail
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add LATEST.md SHA256SUMS
+          git add -f libc6_2.41-12+deb13u*_arm64-unamefix.deb || true
+          if git diff --staged --quiet; then
+            echo "nothing to commit"
+          else
+            git commit -m "chore: refresh libc6 ${{ steps.out.outputs.ver }} unamefix artifacts"
+            git push
+          fi
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libc6-unamefix-${{ steps.out.outputs.ver }}
+          path: |
+            libc6.deb
+            SHA256SUMS
