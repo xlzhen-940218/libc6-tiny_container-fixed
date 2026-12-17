@@ -142,9 +142,10 @@ tar -xf control.tar.xz -C ctrl
 python3 "$REPO_ROOT/tools/patch_preinst.py" "$BUILD/ctrl/preinst" \
   || die "补丁失败：上游 preinst 结构可能已变，见 $BUILD/ctrl/preinst-UNPATCHED.txt"
 
+# 权限设置：归档里的属主由下面的 tar --owner=0 --group=0 决定，
+# 不需要（也不能在非 root 环境里）chown —— GitHub Actions runner 就是非 root。
 chmod 0755 ctrl/preinst ctrl/postinst ctrl/postrm
 chmod 0644 ctrl/conffiles ctrl/control ctrl/md5sums ctrl/shlibs ctrl/symbols ctrl/templates ctrl/triggers
-chown -R 0:0 ctrl
 
 tar --owner=0 --group=0 --numeric-owner --format=gnu --sort=name --mtime='@0' -cf control.tar -C ctrl .
 xz -9 -c control.tar > control.tar.xz
@@ -210,9 +211,9 @@ ar p "$SRC" control.tar.xz | xz -dc | tar -xO ./preinst > "$BUILD/preinst.orig"
 chmod +x "$BUILD/preinst.fixed" "$BUILD/preinst.orig"
 
 set +e
-PATH="$FAKE:$PATH" DPKG_MAINTSCRIPT_ARCH="$ARCH" "$BUILD/preinst.orig" install >/dev/null 2>&1
+PATH="$FAKE:$PATH" DPKG_MAINTSCRIPT_ARCH="$ARCH" DEBIAN_FRONTEND=noninteractive "$BUILD/preinst.orig" install >/dev/null 2>&1
 rc_orig=$?
-PATH="$FAKE:$PATH" DPKG_MAINTSCRIPT_ARCH="$ARCH" "$BUILD/preinst.fixed" install >/dev/null 2>&1
+PATH="$FAKE:$PATH" DPKG_MAINTSCRIPT_ARCH="$ARCH" DEBIAN_FRONTEND=noninteractive "$BUILD/preinst.fixed" install >/dev/null 2>&1
 rc_fixed=$?
 set -e
 

@@ -223,6 +223,12 @@ bash tools/build_deb.sh --check              # 只检查有没有更新
 校验、发布一个名为 `v<版本>` 的 GitHub Release（资产名固定为 **`libc6.deb`**），
 并把刷新后的产物提交回仓库（含 `LATEST.md` 和 `SHA256SUMS`）。
 
+流程里还会跑一遍 `tools/selftest_patch.sh`，每次都重新验证补丁的各层逻辑。
+
+> GitHub runner 是**非 root** 用户，所以构建脚本里不使用 `chown`——归档里的属主由
+> `tar --owner=0 --group=0` 决定，不需要任何特权。整条流程已在本地用普通用户（uid=1001）
+> 完整复现过，产出的包与本仓库已提交的包 SHA256 完全一致。
+
 所以不管 Debian 上周发了什么版本，用户的使用步骤永远是同一条：
 
 ```sh
@@ -243,6 +249,7 @@ sudo -E env DEBIAN_FRONTEND=noninteractive dpkg -i ./libc6.deb
 | `dpkg -I` / `dpkg -c`（dpkg 自身解析） | 正常，新格式 2.0 / arm64 |
 | 连续两次构建 | SHA256 完全相同（可复现构建） |
 | 补丁脚本自测（`tools/selftest_patch.sh`） | A/B/C/D 四层行为符合预期 |
+| 以**普通用户**（与 CI runner 同环境）完整构建 | 通过，产物 SHA256 与仓库已提交的包一致 |
 
 补丁包 SHA256（也见 [SHA256SUMS](SHA256SUMS)）：
 

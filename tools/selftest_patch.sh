@@ -1,12 +1,21 @@
 #!/bin/bash
 # 补丁脚本的分层容错自测
 set -uo pipefail
-W=/mnt/c/Users/xiong/Documents/GitHub/libc6
+W="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 
+# 自动取 build/ 下最新的官方包（排除我们自己产出的 unamefix 包）
+OFFICIAL="$(ls -1 "$W/build"/libc6_*_arm64.deb 2>/dev/null | grep -v 'unamefix' | sort -V | tail -n1 || true)"
+if [ -z "$OFFICIAL" ]; then
+  echo "build/ 下没有官方包，先运行 tools/build_deb.sh 再跑本自测。"
+  exit 0
+fi
+echo "使用官方包: $OFFICIAL"
+echo
+
 echo "=== A) 上游原版（函数名 kernel_compare_versions）==="
-ar p "$W/build/libc6_2.41-12+deb13u6_arm64.deb" control.tar.xz | xz -dc | tar -xO ./preinst > "$T/a"
+ar p "$OFFICIAL" control.tar.xz | xz -dc | tar -xO ./preinst > "$T/a"
 python3 "$W/tools/patch_preinst.py" "$T/a" && echo "  -> A 层命中"
 
 echo

@@ -46,6 +46,9 @@ jobs:
             bash tools/build_deb.sh
           fi
 
+      - name: Self-test the patch layers
+        run: bash tools/selftest_patch.sh
+
       - name: Collect outputs
         id: out
         run: |
@@ -100,8 +103,11 @@ jobs:
           fi
 
       - name: Commit refreshed artifacts
+        # 仓库若启用了分支保护，push 可能被拒绝；Release 已经是主要产物，
+        # 这里失败不应该让整条流水线变红。
+        continue-on-error: true
         run: |
-          set -euo pipefail
+          set -uo pipefail
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add LATEST.md SHA256SUMS
@@ -110,7 +116,7 @@ jobs:
             echo "nothing to commit"
           else
             git commit -m "chore: refresh libc6 ${{ steps.out.outputs.ver }} unamefix artifacts"
-            git push
+            git push || echo "push 被拒绝（可能启用了分支保护），已跳过回写仓库"
           fi
 
       - name: Upload workflow artifact

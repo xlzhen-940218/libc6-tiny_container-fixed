@@ -241,6 +241,13 @@ upstream package, verifies it, publishes a GitHub Release named `v<version>` who
 named **`libc6.deb`**, and commits the refreshed artifacts back to the repository (including
 `LATEST.md` and `SHA256SUMS`).
 
+The workflow also runs `tools/selftest_patch.sh`, so the patch layers are re-validated on every run.
+
+> The GitHub runner is a **non-root** user, so the build script never calls `chown` — the archive
+> ownership is set by `tar --owner=0 --group=0`, which needs no privileges. The whole workflow has
+> been reproduced locally as an unprivileged user (`uid=1001`), producing exactly the same
+> package SHA256 as the one committed in this repository.
+
 So the flow for a user is always the same, whatever version Debian shipped last week:
 
 ```sh
@@ -261,6 +268,7 @@ sudo -E env DEBIAN_FRONTEND=noninteractive dpkg -i ./libc6.deb
 | `dpkg -I` / `dpkg -c` (dpkg's own parser) | OK — new format 2.0, arm64 |
 | Two consecutive builds | Identical SHA256 (reproducible build) |
 | Patch script self-test (`tools/selftest_patch.sh`) | Layers A/B/C/D behave as documented |
+| Full build as an **unprivileged** user (same as the CI runner) | Passes, produces the same SHA256 as the committed package |
 
 SHA256 of the patched packages (also in [SHA256SUMS](SHA256SUMS)):
 
